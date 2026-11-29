@@ -18,8 +18,10 @@
  *   "used;make=29;price=19990-19990;year=2018"), so a slice keeps its key across runs and a
  *   failed census resumes where it stopped.
  * - full: every slice's pages newest first, a SliceDone after each slice that yielded as
- *   many distinct listings as it reports (paged a second time if it came out short); slices
- *   done earlier in the census are skipped. A split slice is recounted after its parts and
+ *   many distinct listings as it reports (a bounded price band that comes out short is
+ *   recovered by paging its price halves and recounting the band; any other short slice is
+ *   paged a second time); slices done earlier in the census are skipped. A split slice is
+ *   recounted after its parts and
  *   must not have more results than they do (counted so that one listing moving between
  *   parts meanwhile counts in one at most). A slice still short, still over the cap at a
  *   single price, or split into parts that miss results fails the run at the end (after
@@ -179,11 +181,13 @@ class Harvest {
   /**
    * Harvests one slice, or its sub-slices when it is over the cap. Only slices harvested
    * whole report SliceDone; a split slice never does, so on resume it is probed again to find
-   * its parts, and in a full run its parts must cover it. `retry`: page a slice that comes
-   * out short once more (listings removed while paging shift later ones onto pages already
-   * read).
+   * its parts, and in a full run its parts must cover it. A leaf slice that comes out short
+   * in a full run (listings removed or added while paging shift later ones onto pages already
+   * read, or sponsored repeats eat into a large slice's pages) is recovered by paging its
+   * price halves when it is a bounded price band, then recounting the band so a listing
+   * repriced across the midpoint cannot slip past; any other short slice is paged once more.
    */
-  private async *slice(slice: Slice, retry = this.full): AsyncGenerator<Observation> {
+  private async *slice(slice: Slice): AsyncGenerator<Observation> {
     const key = sliceKey(slice);
     if (this.full && this.ctx.checkpoint.sliceDoneAt(key) !== null) return;
     const first = await this.page(slice, 1);
@@ -197,15 +201,78 @@ class Harvest {
       return;
     }
     const outcome = yield* this.pages(slice, first);
-    if (outcome === "short" && retry && !overCap) {
-      this.ctx.log.warn("autoscout24: slice came out short; harvesting it again", { slice: key });
-      return yield* this.slice(slice, false);
+    if (outcome === "short" && this.full && !overCap) {
+      const recovered = yield* this.recoverShort(slice, true);
+      if (recovered === true) {
+        yield { kind: "SliceDone", slice: key };
+        this.ctx.log.info("autoscout24 slice", {
+          slice: key,
+          results: first.total,
+          outcome: "complete",
+        });
+        return;
+      }
+      this.unfinished.push(recovered === false ? key : `${key} (${recovered})`);
+      this.ctx.log.info("autoscout24 slice", { slice: key, results: first.total, outcome });
+      return;
     }
     // Incremental is no census: a short slice under the cap only means listings moved.
     const whole = outcome !== "short" || (!this.full && !overCap);
     if (!whole) this.unfinished.push(key);
     else if (this.full) yield { kind: "SliceDone", slice: key };
     this.ctx.log.info("autoscout24 slice", { slice: key, results: first.total, outcome });
+  }
+
+  /**
+   * Recovers a full-run leaf slice that came out short. Bounded price bands are halved and
+   * recounted (without emitting SliceDone for the internal halves, so the parent keeps its
+   * slice key and Ledger rejection semantics); any other slice is paged once more.
+   * Returns true when whole, false when still short, or a missed-results note.
+   */
+  private async *recoverShort(
+    slice: Slice,
+    retry: boolean,
+  ): AsyncGenerator<Observation, true | false | string> {
+    const key = sliceKey(slice);
+    const halves = priceHalves(slice);
+    if (halves) {
+      this.ctx.log.warn("autoscout24: slice came out short; harvesting its price halves", {
+        slice: key,
+      });
+      let failure: false | string | undefined;
+      for (const half of halves) {
+        const result = yield* this.harvestPart(half);
+        if (result !== true && failure === undefined) failure = result;
+      }
+      if (failure !== undefined) return failure;
+      const missed = await this.missed(slice, halves);
+      return missed > 0 ? missedNote(slice, halves, missed) : true;
+    }
+    if (!retry) return false;
+    this.ctx.log.warn("autoscout24: slice came out short; harvesting it again", { slice: key });
+    const first = await this.page(slice, 1);
+    if (this.overCap(first)) return false;
+    return (yield* this.pages(slice, first)) === "complete";
+  }
+
+  /** Harvests one internal recovery part without emitting SliceDone. */
+  private async *harvestPart(slice: Slice): AsyncGenerator<Observation, true | false | string> {
+    const first = await this.page(slice, 1);
+    if (this.overCap(first)) {
+      const parts = split(slice, this.ctx.now.getUTCFullYear());
+      if (!parts) return false;
+      let failure: false | string | undefined;
+      for (const part of parts) {
+        const result = yield* this.harvestPart(part);
+        if (result !== true && failure === undefined) failure = result;
+      }
+      if (failure !== undefined) return failure;
+      const missed = await this.missed(slice, parts);
+      return missed > 0 ? missedNote(slice, parts, missed) : true;
+    }
+    const outcome = yield* this.pages(slice, first);
+    if (outcome === "complete") return true;
+    return yield* this.recoverShort(slice, true);
   }
 
   /**
@@ -335,6 +402,17 @@ class Harvest {
   }
 }
 
+function priceHalves(slice: Slice): [Slice, Slice] | null {
+  if (!slice.price || slice.price.to === undefined || slice.price.from >= slice.price.to) {
+    return null;
+  }
+  const mid = Math.floor((slice.price.from + slice.price.to) / 2);
+  return [
+    { ...slice, price: { from: mid + 1, to: slice.price.to } },
+    { ...slice, price: { from: slice.price.from, to: mid } },
+  ];
+}
+
 /**
  * Sub-slices that partition `slice`, dearest first: price bands, then halves of a band (whole
  * euros, so [mid + 1, to] starts where [from, mid] ends), then (a single price, or the open
@@ -347,14 +425,8 @@ function split(slice: Slice, thisYear: number): Slice[] | null {
       { ...slice, price: { from: 0, to: PRICE_TOP } },
     ];
   }
-  const { from, to } = slice.price;
-  if (to !== undefined && from < to) {
-    const mid = Math.floor((from + to) / 2);
-    return [
-      { ...slice, price: { from: mid + 1, to } },
-      { ...slice, price: { from, to: mid } },
-    ];
-  }
+  const halves = priceHalves(slice);
+  if (halves) return halves;
   if (slice.year !== undefined) return null;
   const years = Array.from({ length: thisYear - FIRST_YEAR + 1 }, (_, i) => thisYear - i);
   return years.map((year) => ({ ...slice, year }));
