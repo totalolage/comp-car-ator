@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createLiveHttp,
@@ -221,6 +222,28 @@ describe("streamed responses", () => {
       expect((closedAt as number) - rejectedAt).toBeLessThan(500);
     },
   );
+
+  it("flags native pre-header cancellation in Impit for T1 streaming review", async () => {
+    // Probe Impit directly. Http can reject on abort while the native request keeps running.
+    const { Impit } = await import("impit");
+    const controller = new AbortController();
+    const closed = Promise.withResolvers<boolean>();
+    const url = await serve((req) => {
+      req.socket.once("close", () => closed.resolve(true));
+      controller.abort();
+      // Withhold headers until the test server tears down the connection.
+    });
+    const client = new Impit({ browser: "chrome151" });
+    await expect(
+      client.fetch(url, { signal: controller.signal, timeout: 30_000 }),
+    ).rejects.toThrow();
+    expect(controller.signal.aborted).toBe(true);
+    const cancelled = await Promise.race([closed.promise, delay(500, false)]);
+    expect(
+      cancelled,
+      "Impit closed the socket before headers. Revisit native T1 streaming (ADR 0005).",
+    ).toBe(false);
+  });
 
   it("refuses a T1 body too large to read in full", async () => {
     const url = await serve((_req, res) => {
