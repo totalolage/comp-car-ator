@@ -69,15 +69,17 @@ export function createBrowserFetcher(
   const requests = new Set<Promise<APIRequestContext>>();
   let active = 0;
   let idleTimer: NodeJS.Timeout | undefined;
-  /** A running close(); a launch waits for it so a persistent profile is never opened twice. */
+  let closed = false;
+  /** A running cleanup; a launch waits for it so a persistent profile is never opened twice. */
   let closing: Promise<void> = Promise.resolve();
 
   async function profile(locale: string): Promise<Profile> {
-    // Wait until no close() is running, including one that started while we waited.
+    // Wait until no cleanup is running, including one that started while we waited.
     for (let current = closing; ; current = closing) {
       await current;
       if (current === closing) break;
     }
+    if (closed) throw new Error("Browser is closed");
     let existing = profiles.get(locale);
     if (!existing) {
       existing = launch(locale);
@@ -173,7 +175,7 @@ export function createBrowserFetcher(
     return Camoufox({ headless, locale, user_data_dir: dir });
   }
 
-  function close(): Promise<void> {
+  function disposeProfiles(): Promise<void> {
     clearTimeout(idleTimer);
     const all = [...profiles.values()];
     profiles.clear();
@@ -204,6 +206,7 @@ export function createBrowserFetcher(
     try {
       const locale = headers["accept-language"]?.split(",")[0]?.trim() || "cs-CZ";
       const current = await profile(locale);
+      if (closed) throw new Error("Browser is closed");
       signal?.throwIfAborted();
       // T2 cannot stream: a stream request is read in full, then served as chunks.
       if (binary || stream)
@@ -228,14 +231,21 @@ export function createBrowserFetcher(
       }
     } finally {
       active--;
-      if (active === 0) {
-        idleTimer = setTimeout(() => void close(), idleCloseMs);
+      if (active === 0 && !closed) {
+        idleTimer = setTimeout(disposeProfiles, idleCloseMs);
         idleTimer.unref();
       }
     }
   };
 
-  return { fetch, close };
+  return {
+    fetch,
+    close() {
+      if (closed) return closing;
+      closed = true;
+      return disposeProfiles();
+    },
+  };
 }
 
 /**

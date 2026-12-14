@@ -66,6 +66,15 @@ async function read(page: Page): Promise<{ bytes: Buffer; chunks: number }> {
 const live = (): Http => createLiveHttp({ hostIntervalMs: 0 });
 
 describe("streamed responses", () => {
+  it("aborts an open response stream when its Http closes", async () => {
+    const url = await serve((_req, res) => res.write("first"));
+    const http = createLiveHttp();
+    const page = await http.get({ url, stream: true });
+    const reading = expect(read(page)).rejects.toThrow("Http is closed");
+    await http.close();
+    await reading;
+  });
+
   it("delivers a large body in chunks without buffering it", async () => {
     const url = await serve((_req, res) => pieces(res, 40, 50_000));
     const page = await live().get({ url, stream: true });
