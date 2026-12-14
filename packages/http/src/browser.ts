@@ -10,7 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { APIRequestContext, BrowserContext, Cookie, Page, Response } from "patchright";
 import { detectChallenge } from "./challenge.ts";
-import type { RawResponse, TierFetcher } from "./tiered.ts";
+import { carriesCredentials, followRedirects } from "./redirect.ts";
+import { type RawResponse, type TierFetcher, UnsupportedRequestError } from "./tiered.ts";
 
 export interface BrowserOptions {
   /**
@@ -50,8 +51,8 @@ const LAUNCH_TIMEOUT_MS = 120_000;
  * challenge (judged from its network response, so the page is never read while the challenge's
  * script runs) is waited out until the page navigates past it or `challengeWaitMs` passes, then
  * returned as it is so the policy can escalate or report the block. Accept-Language becomes the
- * browser's locale; the other request headers go on the page's main-frame navigations only (and
- * their redirects), over the browser's own, so subresources keep the browser's fingerprint.
+ * browser's locale; the other request headers go on main-frame navigations (see sendHeaders),
+ * over the browser's own, so subresources keep the browser's fingerprint.
  * Binary requests go through a request API context of their own that carries the browser's
  * User-Agent and cookies (and hands the cookies it changed back), so an abort or close() can
  * dispose it and close the connection.
@@ -201,6 +202,12 @@ export function createBrowserFetcher(
   const fetch: TierFetcher = async ({ url, headers, form, binary, stream, signal }) => {
     // The policy keeps form requests below T2; a navigation would silently drop the body.
     if (form) throw new Error(`T2 cannot send a form body: ${url}`);
+    // Before any launch: Camoufox cannot keep Authorization off another origin's redirect hops.
+    if (engine === "camoufox" && !binary && !stream && "authorization" in headers) {
+      throw new UnsupportedRequestError(
+        `T2 (camoufox) cannot keep Authorization to the request's origin: ${url}`,
+      );
+    }
     clearTimeout(idleTimer);
     active++;
     try {
@@ -249,23 +256,55 @@ export function createBrowserFetcher(
 }
 
 /**
- * Puts the request headers other than Accept-Language and Referer on the page's main-frame
- * navigations to the URL's origin (a solved challenge navigates again), over the browser's
- * own headers.
+ * Route overrides follow redirects without another route callback. For Authorization use
+ * Chrome's per-hop Fetch interception instead. Camoufox rejects that case before launch.
+ * Leave cookies to the browser and subresources to their own headers.
  */
 async function sendHeaders(page: Page, url: string, headers: Record<string, string>) {
   const extra = Object.fromEntries(
-    Object.entries(headers).filter(([name]) => name !== "accept-language" && name !== "referer"),
+    Object.entries(headers).filter(
+      ([name]) => !["accept-language", "referer", "cookie"].includes(name.toLowerCase()),
+    ),
   );
   if (Object.keys(extra).length === 0) return;
   const origin = new URL(url).origin;
-  await page.route(
-    (target) => target.origin === origin,
-    (route, request) =>
-      request.isNavigationRequest() && request.frame() === page.mainFrame()
-        ? route.continue({ headers: { ...request.headers(), ...extra } })
-        : route.fallback(),
-  );
+  if (!("authorization" in extra)) {
+    await page.route(
+      (target) => target.origin === origin,
+      (route, request) =>
+        request.isNavigationRequest() && request.frame() === page.mainFrame()
+          ? route.continue({ headers: { ...request.headers(), ...extra } })
+          : route.fallback(),
+    );
+    return;
+  }
+  const session = await page.context().newCDPSession(page);
+  const { frameTree } = await session.send("Page.getFrameTree");
+  const mainFrame = frameTree.frame.id;
+  let leftOrigin = false;
+  session.on("Fetch.requestPaused", ({ requestId, request, frameId, resourceType }) => {
+    let overrides: { name: string; value: string }[] | undefined;
+    if (resourceType === "Document" && frameId === mainFrame) {
+      if (new URL(request.url).origin !== origin) leftOrigin = true;
+      else {
+        const sent = Object.entries(extra).filter(
+          ([name]) => !(leftOrigin && name.toLowerCase() === "authorization"),
+        );
+        const replaced = new Set(sent.map(([name]) => name.toLowerCase()));
+        overrides = [
+          ...Object.entries(request.headers).filter(([name]) => !replaced.has(name.toLowerCase())),
+          ...sent,
+        ].map(([name, value]) => ({ name, value }));
+      }
+    }
+    // Every paused request must be continued, or the page hangs; a closed page fails this.
+    session
+      .send("Fetch.continueRequest", overrides ? { requestId, headers: overrides } : { requestId })
+      .catch(() => {});
+  });
+  await session.send("Fetch.enable", {
+    patterns: [{ urlPattern: "*", resourceType: "Document", requestStage: "Request" }],
+  });
 }
 
 async function navigate(
@@ -385,7 +424,24 @@ async function fetchBinary(
   try {
     const api = await created;
     signal?.throwIfAborted();
-    const response = await api.get(url, { headers, timeout: timeoutMs });
+    const response = carriesCredentials(headers)
+      ? await followRedirects(url, headers, timeoutMs, 20, async (target, extra, remaining) => {
+          signal?.throwIfAborted();
+          const response = await api.get(target, {
+            headers: extra,
+            timeout: remaining,
+            maxRedirects: 0,
+          });
+          // Match Patchright's redirect handling for raw UTF-8 paths in Latin-1 headers.
+          const location = response.headers().location;
+          return {
+            response,
+            status: response.status(),
+            location: location && Buffer.from(location, "latin1").toString("utf8"),
+            dispose: () => response.dispose(),
+          };
+        })
+      : await api.get(url, { headers, timeout: timeoutMs });
     const bytes = new Uint8Array(await response.body());
     await handBack(context, await cookies, (await api.storageState()).cookies);
     const responseHeaders = response.headers();

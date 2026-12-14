@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createBrowserFetcher } from "./browser.ts";
 import { createCachedHttp } from "./cache.ts";
@@ -39,6 +40,86 @@ const challengeUnlessBrowser: Handler = (req, res) => {
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   res.end(`<h1>listing</h1><p>${req.headers["accept-language"]}</p>`);
 };
+
+describe("caller headers on redirects", () => {
+  for (const tier of ["T1", "T2"] as const) {
+    it.skipIf(tier === "T2" && !process.env.CCA_HTTP_T2_TEST)(
+      `${tier} strips a lone caller Cookie on a cross-origin stream redirect`,
+      tier === "T2" ? { timeout: 120_000 } : {},
+      async ({ onTestFinished }) => {
+        const http = createLiveHttp({ attempts: 1, browser: tier === "T2" ? {} : false });
+        onTestFinished(() => http.close());
+        const cookies: (string | undefined)[] = [];
+        handler = (req, res) => {
+          cookies.push(req.headers.cookie);
+          if (req.url === "/start") {
+            res.writeHead(302, { location: "/same" }).end();
+          } else if (req.url === "/same") {
+            const path = tier === "T2" ? Buffer.from("/škoda").toString("latin1") : "/download";
+            res.writeHead(302, { location: base.replace("127.0.0.1", "localhost") + path }).end();
+          } else res.end("done");
+        };
+        const page = await http.get({
+          url: `${base}/start`,
+          minTier: tier,
+          stream: true,
+          headers: { Cookie: "caller=one" },
+        });
+        expect(cookies).toEqual(["caller=one", "caller=one", undefined]);
+        expect(hits).toEqual(["/start", "/same", tier === "T2" ? "/%C5%A1koda" : "/download"]);
+        expect(page.chunks).toBeDefined();
+        if (page.chunks) expect(await text(page.chunks)).toBe("done");
+      },
+    );
+  }
+
+  for (const tier of ["T0", "T1", "T2"] as const) {
+    it.skipIf(tier === "T2" && !process.env.CCA_HTTP_T2_TEST)(
+      `${tier} retains same-origin headers and strips them permanently after a port change`,
+      tier === "T2" ? { timeout: 120_000 } : {},
+      async ({ onTestFinished }) => {
+        const http = createLiveHttp({ attempts: 1, browser: tier === "T2" ? {} : false });
+        onTestFinished(() => http.close());
+        const seen: (string | undefined)[][] = [];
+        const other = createServer((req, res) => handler(req, res));
+        await new Promise<void>((resolve) => other.listen(0, "127.0.0.1", resolve));
+        onTestFinished(() => {
+          other.close();
+          other.closeAllConnections();
+        });
+        const target = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
+        handler = (req, res) => {
+          const { authorization, cookie } = req.headers;
+          seen.push([req.url, authorization, cookie]);
+          if (req.url === "/start") {
+            res.writeHead(307, { location: "/same", "set-cookie": "jar=one; Path=/" }).end();
+          } else if (req.url === "/same") {
+            res.writeHead(302, { location: `${target}/other` }).end();
+          } else if (req.url === "/other") {
+            res.writeHead(308, { location: `${base}/back` }).end();
+          } else {
+            res.end("done");
+          }
+        };
+        const page = await http.get({
+          url: `${base}/start`,
+          minTier: tier,
+          binary: true,
+          headers: { Authorization: "synthetic", CoOkIe: "caller=one" },
+        });
+        const managed = tier === "T2" ? "jar=one" : undefined;
+        expect(seen).toEqual([
+          ["/start", "synthetic", "caller=one"],
+          ["/same", "synthetic", "caller=one"],
+          ["/other", undefined, managed],
+          ["/back", undefined, managed],
+        ]);
+        expect(page.url).toBe(`${base}/back`);
+        expect(new TextDecoder().decode(page.bytes)).toBe("done");
+      },
+    );
+  }
+});
 
 describe("live Http", () => {
   it("stops a retryable fetch and its queue at close, even without T2", async () => {
@@ -117,6 +198,24 @@ describe("live Http", () => {
     await expect(http.get(`${base}/a`)).rejects.toMatchObject({ marker: "akamai", tier: "T1" });
     await expect(http.get(`${base}/b`)).rejects.toBeInstanceOf(HttpBlockedError);
     expect(hits).toEqual(["/a", "/a"]);
+  });
+
+  it("keeps a credentialed T1 form on 307 and switches to GET on 303", async () => {
+    const methods: string[] = [];
+    handler = (req, res) => {
+      methods.push(`${req.method} ${req.url}`);
+      if (req.url === "/form") res.writeHead(307, { location: "/forward" }).end();
+      else if (req.url === "/forward") res.writeHead(303, { location: "/result" }).end();
+      else res.end("done");
+    };
+    const http = createLiveHttp({ attempts: 1, browser: false });
+    await http.get({
+      url: `${base}/form`,
+      minTier: "T1",
+      headers: { Authorization: "synthetic" },
+      form: { query: "test" },
+    });
+    expect(methods).toEqual(["POST /form", "POST /forward", "GET /result"]);
   });
 
   it("POSTs a form body at T0, and again at T1 after a 403", async () => {
