@@ -85,6 +85,7 @@ function variantFacetDefs(
       powerKw: (r) => r.variant.powerKw,
       newPriceCzk: (r) => r.variant.newPriceCzk?.min,
       usedPriceCzk: (r) => r.variant.used?.priceCzk?.median,
+      landedCzk: (r) => r.variant.used?.landedCzk?.median,
       usedCount: (r) => r.variant.used?.count ?? 0,
       consumptionL100km: (r) => r.variant.consumptionL100km,
     },

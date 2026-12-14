@@ -144,6 +144,7 @@ const VARIANT_SORT: Record<string, VariantSortKey> = {
   power: "powerKw",
   newPrice: "newPriceCzk",
   usedPrice: "usedPriceCzk",
+  landed: "landedCzk",
   listings: "usedCount",
   consumption: "consumptionL100km",
 };

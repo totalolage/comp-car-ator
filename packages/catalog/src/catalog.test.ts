@@ -81,10 +81,13 @@ const variants = [
     body: "wagon",
     fuel: "diesel",
     powerKw: 110,
-    used: used(450_000, [
-      ["CZ", "sauto", 3],
-      ["DE", "autoscout24-de", 1],
-    ]),
+    used: {
+      ...used(450_000, [
+        ["CZ", "sauto", 3],
+        ["DE", "autoscout24-de", 1],
+      ]),
+      landedCzk: { count: 4, p10: 450_000, median: 530_000, p90: 550_000 },
+    },
   }),
   variant("skoda/octavia/b", {
     body: "wagon",
@@ -238,6 +241,24 @@ describe("catalog query engine", () => {
     const page = catalog.query({ sort: { key: "usedPriceCzk", dir: "desc" }, offset: 1, limit: 2 });
     expect(page.rows.map((r) => r.id)).toEqual(["skoda/octavia/a", "skoda/fabia/c"]);
     expect(page.total).toBe(4);
+  });
+
+  it("sorts by median landed price independently of asking price, missing last", async () => {
+    const catalog = await open();
+    const ids = (dir: "asc" | "desc") =>
+      catalog.query({ sort: { key: "landedCzk", dir } }).rows.map((r) => r.id);
+    expect(ids("asc")).toEqual([
+      "skoda/fabia/c",
+      "skoda/octavia/b",
+      "skoda/octavia/a",
+      "volkswagen/golf/d",
+    ]);
+    expect(ids("desc")).toEqual([
+      "skoda/octavia/a",
+      "skoda/octavia/b",
+      "skoda/fabia/c",
+      "volkswagen/golf/d",
+    ]);
   });
 
   it("opens a model with its Variants and queryable listings", async () => {

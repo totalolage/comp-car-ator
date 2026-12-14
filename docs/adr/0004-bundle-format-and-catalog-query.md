@@ -25,6 +25,8 @@ v2 (Wave 1 stream 12) replaced v1's model-level `byYear`/`byOdometerBand` median
 
 ## Facet semantics
 
+The catalog sort key `landedCzk` uses the median landed price of the Variant’s active used Listings shown in the table (ADR 0012). Filters select Variants without recalculating that median. Missing medians sort last in both directions.
+
 Values inside one facet are OR-ed and facets are AND-ed. Counts are disjunctive: each facet's counts apply every active filter except its own, so the rail always shows what another choice would yield (the McMaster-Carr behaviour).
 
 The `openpilot` facet filters on a Variant row's `openpilot.level` (ADR 0016), with `unlisted` for a row no list row reached. `VariantRow.openpilot` and the model index's `openpilot` rows are optional fields an older reader ignores, so they did not bump the format.

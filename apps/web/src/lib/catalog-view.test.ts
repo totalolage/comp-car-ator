@@ -344,6 +344,14 @@ describe("catalog view over the query engine", () => {
     const power = rows.map((v) => v.powerKw);
     expect(power).toEqual([...power].sort((a, b) => a - b));
   });
+
+  it("shares the landed column sort in the catalog URL", () => {
+    const key = COLUMNS.find((column) => column.id === "landed")?.sort;
+    if (!key) throw new Error("Landed price column is not sortable");
+    const sort = nextSort({ key: "make", dir: "asc" }, key);
+    expect(writeCatalogState({ filters: {}, sort })).toBe("?sort=landed");
+    expect(readCatalogState("?sort=-landed").sort).toEqual(nextSort(sort, key));
+  });
 });
 
 describe("odometer quick picks", () => {
