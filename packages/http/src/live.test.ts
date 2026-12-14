@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createBrowserFetcher } from "./browser.ts";
 import { createCachedHttp } from "./cache.ts";
 import { createLiveHttp, type Http, HttpBlockedError, type Page } from "./index.ts";
 
@@ -40,6 +41,36 @@ const challengeUnlessBrowser: Handler = (req, res) => {
 };
 
 describe("live Http", () => {
+  it("stops a retryable fetch and its queue at close, even without T2", async () => {
+    const held = holdResponse("/slow");
+    handler = held.handle;
+    const http = createLiveHttp({ browser: false, hostIntervalMs: 0 });
+    const pending = http.get({ url: `${base}/slow`, signal: new AbortController().signal });
+    await held.arrival;
+    const queued = http.get(`${base}/queued`);
+    const rejected = Promise.all(
+      [pending, queued].map((request) => expect(request).rejects.toThrow("Http is closed")),
+    );
+    await http.close();
+    await rejected;
+    await expect(http.get(base)).rejects.toThrow("Http is closed");
+    expect(hits).toEqual(["/slow"]);
+  });
+
+  it("cannot launch a profile across or after browser shutdown", async ({ onTestFinished }) => {
+    const profileDir = await mkdtemp(join(tmpdir(), "cca-http-profile-"));
+    onTestFinished(() => rm(profileDir, { recursive: true, force: true }));
+    const browser = createBrowserFetcher({ profileDir }, 1000);
+    const fetch = () => browser.fetch({ url: base, headers: {}, binary: false, stream: false });
+    const waiting = fetch();
+    await browser.close();
+    await expect(waiting).rejects.toThrow("Browser is closed");
+    await expect(fetch()).rejects.toThrow("Browser is closed");
+    // A launch writes Chrome preferences before it can reach the server.
+    expect(await readdir(profileDir)).toEqual([]);
+    expect(hits).toEqual([]);
+  });
+
   it("serves T0 pages with the final URL, decoded charset and browser headers", async () => {
     handler = (req, res) => {
       if (req.url === "/old") {
@@ -134,6 +165,16 @@ describe("raw response cache", () => {
   });
   afterEach(() => rm(dir, { recursive: true, force: true }));
 
+  it("rejects even a cache hit after close", async () => {
+    handler = (_req, res) => res.end("cached");
+    const http = createLiveHttp({ cache: { dir } });
+    await http.get(base);
+    const lookup = http.get(base);
+    await http.close();
+    await expect(lookup).rejects.toThrow("Http is closed");
+    await expect(http.get(base)).rejects.toThrow("Http is closed");
+  });
+
   it("serves a repeated request from disk without touching the network", async () => {
     let n = 0;
     handler = (_req, res) => res.end(`page ${++n}`);
@@ -208,6 +249,22 @@ describe.skipIf(!process.env.CCA_HTTP_T2_TEST)("T2 browser (CCA_HTTP_T2_TEST=1)"
   afterAll(() => http.close());
   beforeEach(() => seen.clear());
 
+  it("can start a fresh profile after idle cleanup", async () => {
+    const client = createLiveHttp({ hostIntervalMs: 0, browser: { idleCloseMs: 100 } });
+    handler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/html", "set-cookie": "visited=yes" });
+      res.end(req.headers.cookie ?? "fresh");
+    };
+    const request = { url: base, minTier: "T2" } as const;
+    try {
+      expect((await client.get(request)).body).toContain("fresh");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect((await client.get(request)).body).toContain("fresh");
+    } finally {
+      await client.close();
+    }
+  }, 120_000);
+
   /** Records each request's headers by path, then hands it to `inner`. */
   const recording =
     (inner: Handler): Handler =>
@@ -274,14 +331,7 @@ describe.skipIf(!process.env.CCA_HTTP_T2_TEST)("T2 browser (CCA_HTTP_T2_TEST=1)"
   it("rejects a fetch at close() while a challenge is being waited out", async () => {
     const challenge = stuckChallenge();
     handler = challenge.handle;
-    // One browser at a time: the shared one relaunches if a later test needs it.
-    await http.close();
-    const own = createLiveHttp({
-      hostIntervalMs: 0,
-      attempts: 1,
-      browser: { engine: "patchright" },
-    });
-    const pending = own.get({ url: `${base}/stuck`, minTier: "T2" });
+    const pending = http.get({ url: `${base}/stuck`, minTier: "T2" });
     pending.catch(() => {});
     try {
       await Promise.race([
@@ -289,11 +339,12 @@ describe.skipIf(!process.env.CCA_HTTP_T2_TEST)("T2 browser (CCA_HTTP_T2_TEST=1)"
         pending.then(() => Promise.reject(new Error("the fetch ended before the challenge"))),
       ]);
       const closedAt = Date.now();
-      await own.close();
-      await expect(pending).rejects.toThrow();
+      await http.close();
+      await expect(pending).rejects.toThrow("Http is closed");
       expect(Date.now() - closedAt).toBeLessThan(1000);
     } finally {
-      await own.close();
+      await http.close();
+      http = createLiveHttp({ hostIntervalMs: 0, browser: { engine: "patchright" } });
     }
   }, 120_000);
 
@@ -443,14 +494,7 @@ describe.skipIf(!process.env.CCA_HTTP_T2_TEST)("T2 browser (CCA_HTTP_T2_TEST=1)"
   it("closes the connection of a binary fetch still running at close()", async () => {
     const held = holdResponse("/slow.zip");
     handler = held.handle;
-    // One browser at a time: the shared one relaunches if a later test needs it.
-    await http.close();
-    const own = createLiveHttp({
-      hostIntervalMs: 0,
-      attempts: 1,
-      browser: { engine: "patchright" },
-    });
-    const pending = own.get({ url: `${base}/slow.zip`, minTier: "T2", binary: true });
+    const pending = http.get({ url: `${base}/slow.zip`, minTier: "T2", binary: true });
     pending.catch(() => {});
     try {
       // A fetch that fails before reaching the server (Chrome slow to start under memory
@@ -460,11 +504,12 @@ describe.skipIf(!process.env.CCA_HTTP_T2_TEST)("T2 browser (CCA_HTTP_T2_TEST=1)"
         pending.then(() => Promise.reject(new Error("the fetch ended before reaching the server"))),
       ]);
       const closedAt = Date.now();
-      await own.close();
+      await http.close();
       expect((await held.closure) - closedAt).toBeLessThan(2000);
-      await expect(pending).rejects.toThrow();
+      await expect(pending).rejects.toThrow("Http is closed");
     } finally {
-      await own.close();
+      await http.close();
+      http = createLiveHttp({ hostIntervalMs: 0, browser: { engine: "patchright" } });
     }
   }, 120_000);
 });

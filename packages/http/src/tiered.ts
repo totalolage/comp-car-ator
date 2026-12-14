@@ -4,6 +4,7 @@
  * keeps blocking). Not exported from the package index; only this package's own code and
  * tests reach it.
  */
+import { setTimeout as sleep } from "node:timers/promises";
 import { detectChallenge } from "./challenge.ts";
 import { cancelChunks, chunksOf, relayChunks, streams } from "./chunks.ts";
 import {
@@ -84,7 +85,6 @@ export function createTieredHttp(
   fetchers: Partial<Record<Tier, TierFetcher>>,
   options: TieredOptions = {},
 ): Http {
-  const baseSleep = options.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
   const now = options.now ?? Date.now;
   const attempts = Math.max(1, options.attempts ?? 3);
   const maxBlocks = Math.max(1, options.maxConsecutiveBlocks ?? 3);
@@ -135,7 +135,11 @@ export function createTieredHttp(
       cooldownUntil.get(host) ?? 0,
     );
     const wait = earliest - now();
-    if (wait > 0) await abortable(baseSleep(wait), request.signal);
+    if (wait > 0) {
+      if (options.sleep) await abortable(options.sleep(wait), request.signal);
+      else await sleep(wait, undefined, { signal: request.signal });
+    }
+    request.signal?.throwIfAborted();
     try {
       const result = await fn();
       // A tier that missed the abort (e.g. while a browser started) must not return a result.

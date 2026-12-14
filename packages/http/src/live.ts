@@ -8,7 +8,7 @@ import {
   type RawResponse,
   type TierFetcher,
 } from "./tiered.ts";
-import type { Http } from "./types.ts";
+import { type Http, normalizeRequest } from "./types.ts";
 
 export interface LiveHttpOptions extends PolicyOptions {
   /**
@@ -29,8 +29,9 @@ export interface LiveHttpOptions extends PolicyOptions {
   browser?: BrowserOptions | false;
 }
 
-/** The production Http adapter, plus `close()` to shut down a T2 browser before exit. */
+/** The production Http adapter, with terminal shutdown. */
 export interface LiveHttp extends Http {
+  /** Abort pending requests and streams, reject future gets and shut down T2. Safe to repeat. */
   close(): Promise<void>;
 }
 
@@ -47,9 +48,20 @@ export function createLiveHttp(options: LiveHttpOptions = {}): LiveHttp {
     options,
   );
   const http = options.cache ? createCachedHttp(tiered, options.cache) : tiered;
+  const lifetime = new AbortController();
   return {
-    get: (request) => http.get(request),
+    async get(input) {
+      lifetime.signal.throwIfAborted();
+      const request = normalizeRequest(input);
+      const signal = request.signal
+        ? AbortSignal.any([request.signal, lifetime.signal])
+        : lifetime.signal;
+      const page = await http.get({ ...request, signal });
+      signal.throwIfAborted();
+      return page;
+    },
     close: async () => {
+      lifetime.abort(new Error("Http is closed"));
       await t2?.close();
     },
   };
@@ -93,7 +105,9 @@ function createT1Fetcher(timeoutMs: number): TierFetcher {
     // wait), and its own timeout covers the whole body, so T1 does not stream: a `stream`
     // request is read in full under that timeout, which ends the native request with it, up to
     // T1_STREAM_MAX_BYTES. The policy then serves the bytes as chunks, as for T2.
-    const response = await (await client).fetch(url, {
+    const impit = await client;
+    signal?.throwIfAborted();
+    const response = await impit.fetch(url, {
       headers,
       signal,
       timeout: timeoutMs,
