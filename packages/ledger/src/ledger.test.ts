@@ -153,6 +153,63 @@ describe("Ledger", () => {
     expect(gone.rejected).toHaveLength(1);
   });
 
+  it("counts presence across a resumed Census without refreshing details or prices", async () => {
+    ledger = openLedger(":memory:");
+    await run("sauto", "full", "2026-10-10", [seen("1", 489_000), seen("2", 2)]);
+    const before = [...ledger.snapshot().listings(["sauto:1"])];
+    expect(before).toHaveLength(1);
+    await run("sauto", "full", "2026-10-11", []);
+    async function* interrupted(): AsyncIterable<Observation> {
+      yield { kind: "ListingPresent", ref: "1" };
+      yield { kind: "ListingPresent", ref: "1" };
+      yield { kind: "SliceDone", slice: "used" };
+      throw new Error("interrupted");
+    }
+    await expect(run("sauto", "full", "2026-10-12", interrupted())).rejects.toMatchObject({
+      summary: { recorded: { ListingPresent: 2, SliceDone: 1 }, priceChanges: 0, newListings: 0 },
+    });
+    expect(await run("sauto", "full", "2026-10-13", [])).toMatchObject({ missed: 1, gone: 1 });
+    expect([...ledger.snapshot().listings(["sauto:1"])]).toEqual(before);
+    expect(ledger.checkpoint("sauto").isKnown("2")).toBe(false);
+    expect((await run("sauto", "full", "2026-10-14", [])).gone).toBe(0);
+    expect((await run("sauto", "full", "2026-10-15", [])).gone).toBe(1);
+  });
+
+  it("defers retirement when a full Run still sees a ref the incremental Run marked Gone", async () => {
+    ledger = openLedger(":memory:");
+    await run("sauto", "full", "2026-10-10", [seen("stale", 1), seen("absent", 2)]);
+    await run("sauto", "full", "2026-10-11", [{ kind: "ListingPresent", ref: "stale" }]);
+    await run("sauto", "incremental", "2026-10-12", [{ kind: "ListingGone", ref: "stale" }]);
+    const full = await run("sauto", "full", "2026-10-12", [
+      { kind: "ListingPresent", ref: "stale" },
+      { kind: "SliceDone", slice: "used" },
+    ]);
+    expect(full).toMatchObject({ rejectedTotal: 2, census: "skipped-rejections", gone: 0 });
+    expect(ledger.checkpoint("sauto").isKnown("stale")).toBe(false);
+    expect(ledger.checkpoint("sauto").isKnown("absent")).toBe(true);
+    expect((await run("sauto", "full", "2026-10-13", [])).gone).toBe(1);
+  });
+
+  it("rejects empty, unknown, other-source and Gone presence refs and protects the Census", async () => {
+    ledger = openLedger(":memory:");
+    await run("other", "full", "2026-10-10", [seen("foreign", 1)]);
+    await run("sauto", "full", "2026-10-10", [
+      seen("live", 1),
+      seen("gone", 2),
+      { kind: "ListingGone", ref: "gone" },
+    ]);
+    const result = await run("sauto", "full", "2026-10-11", [
+      { kind: "ListingPresent", ref: "" },
+      { kind: "ListingPresent", ref: "unknown" },
+      { kind: "ListingPresent", ref: "foreign" },
+      { kind: "ListingPresent", ref: "gone" },
+      { kind: "SliceDone", slice: "used" },
+    ]);
+    expect(result).toMatchObject({ rejectedTotal: 5, missed: 0, newListings: 0 });
+    expect(result.rejected[0]?.reason).toBe("ref is empty");
+    expect(ledger.checkpoint("sauto").isKnown("gone")).toBe(false);
+  });
+
   it("marks a listing gone after two complete full runs miss it, as of the first miss", async () => {
     ledger = openLedger(":memory:");
     await run("sauto", "full", "2026-10-10", [seen("1", 1), seen("2", 2)]);

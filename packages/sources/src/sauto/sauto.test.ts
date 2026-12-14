@@ -82,6 +82,8 @@ const listings = (os: Observation[]) =>
   os.filter((o): o is ListingSeen => o.kind === "ListingSeen");
 const prices = (os: Observation[]) =>
   os.flatMap((o) => (o.kind === "ListingPriceSeen" ? [[o.ref, o.price.amount] as const] : []));
+const present = (os: Observation[]) =>
+  os.flatMap((o) => (o.kind === "ListingPresent" ? [o.ref] : []));
 const details = (urls: string[]) => urls.filter((u) => !u.includes("/items/search?"));
 const slices = (os: Observation[]) => os.flatMap((o) => (o.kind === "SliceDone" ? [o.slice] : []));
 const searches = (urls: string[]) => urls.filter((u) => u.includes("/items/search?"));
@@ -811,6 +813,91 @@ describe("sauto source", () => {
     expect(slices(resumed.observations)).toEqual(done.filter((s) => !skipped.has(s)));
     expect(listings(resumed.observations).every((o) => o.condition !== "used")).toBe(true);
     expect(resumed.urls.length).toBeLessThan(all.urls.length);
+  });
+
+  it("full run marks the listings the Ledger knows present from their search items, without a detail", async () => {
+    const cold = await harvest("full");
+    const all = listings(cold.observations).map((o) => o.ref);
+    const known = new Set(all.filter((_, i) => i % 2 === 0));
+    const { observations, urls } = await harvest("full", { isKnown: (ref) => known.has(ref) });
+    expect(new Set(present(observations))).toEqual(known);
+    expect(present(observations)).toHaveLength(known.size);
+    expect(observations.filter((o) => o.kind === "ListingPresent")).toEqual(
+      [...present(observations)].map((ref) => ({ kind: "ListingPresent", ref })),
+    );
+    // Only the listings it does not know cost a detail, and come out whole.
+    expect(new Set(listings(observations).map((o) => o.ref))).toEqual(
+      new Set(all.filter((ref) => !known.has(ref))),
+    );
+    expect(details(urls).map((u) => u.split("/").pop())).toEqual(
+      details(cold.urls)
+        .map((u) => u.split("/").pop())
+        .filter((ref) => !known.has(ref as string)),
+    );
+    expect(searches(urls)).toEqual(searches(cold.urls));
+    expect(slices(observations)).toEqual(slices(cold.observations));
+    // Every listing known: a census of searches alone.
+    const warm = await harvest("full", { isKnown: () => true });
+    expect(details(warm.urls)).toEqual([]);
+    expect(listings(warm.observations)).toEqual([]);
+    expect(new Set(present(warm.observations))).toEqual(new Set(all));
+    expect(slices(warm.observations)).toEqual(slices(cold.observations));
+  });
+
+  it("full run marks a known listing present once, keeps it in its slice's count, and leaves out-of-scope and malformed items to the old paths", async () => {
+    const list = [
+      car(1),
+      car(2),
+      car(3, { price: null, price_by_agreement: true }),
+      car(4, { manufacturing_date: "1999-01-01" }),
+      car(5),
+      {},
+      car(6),
+    ];
+    const known = new Set(["1", "3", "4", "5"]);
+    const { observations, urls, error } = await harvestSite(
+      "full",
+      (q) => (newLow(q) ? paged(list)(q) : empty),
+      { checkpoint: { isKnown: (ref) => known.has(ref) } },
+    );
+    expect(error).toBeUndefined();
+    // Pages of 4 overlap (offsets 0 and 3), yet each known listing is marked once.
+    expect(present(observations)).toEqual(["1", "5"]);
+    expect(listings(observations).map((o) => o.ref)).toEqual(["2", "", "6"]);
+    expect(details(urls).map((u) => u.split("/").pop())).toEqual(["2", "6"]);
+    expect(slices(observations)).toEqual(ALL_SLICES);
+    // A short band marks what it met but stays not done, so the census infers no absence.
+    const short = await harvestSite(
+      "full",
+      (q) => (newLow(q) ? { total: 6, results: cars(1001, 1002) } : empty),
+      { checkpoint: { isKnown: () => true } },
+    );
+    expect(String(short.error)).toMatch(/fewer results than reported: new\/0-134217728$/);
+    expect(present(short.observations)).toEqual(["1001", "1002"]);
+    expect(details(short.urls)).toEqual([]);
+    expect(slices(short.observations)).toEqual(ALL_SLICES.filter((s) => s !== NEW_LOW));
+  });
+
+  it("full run that resumes a census marks known listings present only in the slices left", async () => {
+    const all = await harvest("full");
+    const done = slices(all.observations);
+    const skipped = new Set(done.filter((s) => s.startsWith("used/")));
+    const resumed = await harvest("full", {
+      isKnown: () => true,
+      sliceDoneAt: (slice) => (skipped.has(slice) ? new Date("2026-10-24T03:00:00Z") : null),
+    });
+    expect(slices(resumed.observations)).toEqual(done.filter((s) => !skipped.has(s)));
+    expect(details(resumed.urls)).toEqual([]);
+    const notUsed = listings(all.observations)
+      .filter((o) => o.condition !== "used")
+      .map((o) => o.ref);
+    expect(new Set(present(resumed.observations))).toEqual(new Set(notUsed));
+  });
+
+  it("incremental run marks no listing present: it prices known listings instead", async () => {
+    const { observations } = await harvest("incremental", { isKnown: () => true });
+    expect(present(observations)).toEqual([]);
+    expect(prices(observations).length).toBeGreaterThan(0);
   });
 
   it("a malformed item comes out as an observation the Ledger rejects; the run goes on", async () => {

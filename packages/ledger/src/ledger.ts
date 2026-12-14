@@ -96,7 +96,7 @@ export function openLedger(path: string): Ledger {
          last_seen = ?, last_seen_run = ?, missed_full_runs = 0, first_missed = NULL, last_missed = NULL, gone = NULL
        WHERE id = ?`,
     ),
-    // A price-only sighting proves the listing live: no census it falls in misses it.
+    // A partial sighting proves the listing live: no census it falls in misses it.
     aliveListing: db.prepare(
       `UPDATE listings SET last_seen_run = ?, missed_full_runs = 0, first_missed = NULL, last_missed = NULL
        WHERE id = ? AND gone IS NULL`,
@@ -224,6 +224,9 @@ export function openLedger(path: string): Ledger {
         }
         break;
       }
+      case "ListingPresent":
+        q.aliveListing.run(runId, `${run.source}:${o.ref}`);
+        break;
       case "ListingPriceSeen": {
         // Checked live and in the listing's currency before recording (`repriceReason`).
         const id = `${run.source}:${o.ref}`;
@@ -490,6 +493,13 @@ export function openLedger(path: string): Ledger {
       try {
         for await (const observation of upstream()) {
           let reason = invalidReason(observation);
+          if (
+            !reason &&
+            observation.kind === "ListingPresent" &&
+            !q.isKnown.get(`${run.source}:${observation.ref}`)
+          ) {
+            reason = "no live listing with this ref to mark present";
+          }
           if (!reason && observation.kind === "ListingPriceSeen") {
             reason = repriceReason(observation);
           }
