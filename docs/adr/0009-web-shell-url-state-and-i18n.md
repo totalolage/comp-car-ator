@@ -41,8 +41,8 @@ and hash, so switching language keeps the view.
 - **Locale by `Accept-Language` redirect**: needs a server or a client redirect with a flash.
   Czech is the default at `/`; English is one click away and links carry their locale.
 - **Facet counts as "the total after this click"**: exact for make, model, body, fuel and
-  transmission from the engine's disjunctive counts, but a Variant can be listed in several
-  countries and sources, so for those the union needs one engine query per option, and
+  openpilot from the engine's disjunctive counts. A Variant can have several gearboxes
+  and appear in several Markets and Sources, so the union needs one query per option and
   every number in the rail would shift on each click. Per-value counts were chosen instead
   (Consequences).
 - **The compare list in the URL only, or the URL's list shown without adopting it**: a
@@ -118,9 +118,9 @@ and hash, so switching language keeps the view.
   every other facet's filters (the engine's disjunctive counts, unchanged). Checking or
   unchecking a value never changes the counts in its own facet (clearing the last make also
   clears the model choice, so the make counts then widen with it). In a facet with a checked
-  value, unchecked make, model, body, fuel, transmission and openpilot options read "+N":
-  each Variant has one such value, so checking it adds exactly N. Listing country and source keep the
-  plain count there, since their Variants overlap and a click adds at most N. The rail
+  value, unchecked make, model, body, fuel and openpilot options read "+N":
+  each Variant has one such value, so checking it adds exactly N. Transmission, Market and Source
+  keep plain counts because their Variants can overlap and a click adds at most N. The rail
   footnote and each checkbox's accessible name say which meaning a number has.
   `facetOptions` and `toggleValue` in `lib/catalog-view.ts` own this and are tested
   against the engine.
