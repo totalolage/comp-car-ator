@@ -128,15 +128,14 @@ export interface FacetOption {
 
 /**
  * Facets where each Variant has exactly one value, so checking another value adds exactly
- * its count. A Variant can be listed in several countries and sources, so their counts
- * overlap and checking one more adds at most its count; those show the plain count.
+ * its count. Transmission, Market and Source can overlap across options, so they show
+ * plain counts.
  */
 const SINGLE_VALUED: ReadonlySet<EnumFacet> = new Set([
   "make",
   "model",
   "body",
   "fuel",
-  "transmission",
   "openpilot",
 ]);
 

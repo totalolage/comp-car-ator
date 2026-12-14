@@ -90,7 +90,7 @@ function variants(): VariantRow[] {
       body: pick(BODIES.slice(0, 5)),
       fuel: pick(FUELS.slice(0, 4)),
       powerKw: 50 + Math.floor(next() * 150),
-      transmissions: [pick(TRANSMISSIONS)],
+      transmissions: i % 3 === 0 ? ["manual", "automatic"] : [pick(TRANSMISSIONS)],
       ...(next() < 0.8 ? { seats: pick([4, 5, 7]) } : {}),
       ...(next() < 0.7 ? { consumptionL100km: Math.round(40 + next() * 60) / 10 } : {}),
       ...(next() < 0.4
@@ -162,14 +162,7 @@ describe("catalog view over the query engine", () => {
   });
 
   it("gives every facet count the meaning the rail states for the click it labels", () => {
-    const single = new Set<EnumFacet>([
-      "make",
-      "model",
-      "body",
-      "fuel",
-      "transmission",
-      "openpilot",
-    ]);
+    const single = new Set<EnumFacet>(["make", "model", "body", "fuel", "openpilot"]);
     for (const view of views) {
       const result = catalog.query(catalogQuery(view, {}, everything));
       for (const facet of enumFacets) {
@@ -189,7 +182,7 @@ describe("catalog view over the query engine", () => {
           if (!active) expect([...at, after]).toEqual([...at, count]);
           else if (option.adds) expect([...at, after]).toEqual([...at, total + count]);
           else if (!option.checked) {
-            // Listing country or source: Variants overlap, so the click adds at most N.
+            // Transmission, Listing country or source: Variants overlap, so the click adds at most N.
             expect(after).toBeGreaterThanOrEqual(Math.max(total, count));
             expect(after).toBeLessThanOrEqual(total + count);
           } else if (view.filters[facet]?.length === 1) {
@@ -204,6 +197,22 @@ describe("catalog view over the query engine", () => {
         }
       }
     }
+  });
+
+  it("shows the full automatic count even when manual already includes some of it", () => {
+    const filters: VariantFilters = { transmission: ["manual"] };
+    const manual = catalog.query({ filters });
+    const automatic = catalog.query({ filters: { transmission: ["automatic"] } });
+    const both = catalog.query({ filters: toggleValue(filters, "transmission", "automatic") });
+    expect(both.total - manual.total).toBeLessThan(automatic.total);
+    expect(facetOptions("transmission", manual, filters, {}, t)).toContainEqual(
+      expect.objectContaining({
+        value: "automatic",
+        count: automatic.total,
+        checked: false,
+        adds: false,
+      }),
+    );
   });
 
   it("keeps a facet's counts when its own values are toggled and recounts the others", () => {
@@ -281,8 +290,8 @@ describe("catalog view over the query engine", () => {
       const result = catalog.query(catalogQuery(view, {}, everything));
       expect(result.rows).toHaveLength(result.total);
       // A facet with nothing chosen counts each Variant under every value it has; one value
-      // per Variant (make, body, fuel, transmission) sums to the total.
-      for (const facet of ["make", "body", "fuel", "transmission"] as EnumFacet[]) {
+      // per Variant (make, body, fuel) sums to the total.
+      for (const facet of ["make", "body", "fuel"] as EnumFacet[]) {
         if (view.filters[facet]) continue;
         const sum = result.facets.values[facet].reduce((n, c) => n + c.count, 0);
         expect([facet, sum]).toEqual([facet, result.total]);
