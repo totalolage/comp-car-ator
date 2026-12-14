@@ -57,13 +57,17 @@ describe("live Http", () => {
     expect(hits).toEqual(["/slow"]);
   });
 
-  it("cannot launch a profile across or after browser shutdown", async () => {
-    const browser = createBrowserFetcher({}, 1000);
+  it("cannot launch a profile across or after browser shutdown", async ({ onTestFinished }) => {
+    const profileDir = await mkdtemp(join(tmpdir(), "cca-http-profile-"));
+    onTestFinished(() => rm(profileDir, { recursive: true, force: true }));
+    const browser = createBrowserFetcher({ profileDir }, 1000);
     const fetch = () => browser.fetch({ url: base, headers: {}, binary: false, stream: false });
     const waiting = fetch();
     await browser.close();
     await expect(waiting).rejects.toThrow("Browser is closed");
     await expect(fetch()).rejects.toThrow("Browser is closed");
+    // A launch writes Chrome preferences before it can reach the server.
+    expect(await readdir(profileDir)).toEqual([]);
     expect(hits).toEqual([]);
   });
 
@@ -165,7 +169,9 @@ describe("raw response cache", () => {
     handler = (_req, res) => res.end("cached");
     const http = createLiveHttp({ cache: { dir } });
     await http.get(base);
+    const lookup = http.get(base);
     await http.close();
+    await expect(lookup).rejects.toThrow("Http is closed");
     await expect(http.get(base)).rejects.toThrow("Http is closed");
   });
 
@@ -242,6 +248,22 @@ describe.skipIf(!process.env.CCA_HTTP_T2_TEST)("T2 browser (CCA_HTTP_T2_TEST=1)"
   });
   afterAll(() => http.close());
   beforeEach(() => seen.clear());
+
+  it("can start a fresh profile after idle cleanup", async () => {
+    const client = createLiveHttp({ hostIntervalMs: 0, browser: { idleCloseMs: 100 } });
+    handler = (req, res) => {
+      res.writeHead(200, { "content-type": "text/html", "set-cookie": "visited=yes" });
+      res.end(req.headers.cookie ?? "fresh");
+    };
+    const request = { url: base, minTier: "T2" } as const;
+    try {
+      expect((await client.get(request)).body).toContain("fresh");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect((await client.get(request)).body).toContain("fresh");
+    } finally {
+      await client.close();
+    }
+  }, 120_000);
 
   /** Records each request's headers by path, then hands it to `inner`. */
   const recording =

@@ -126,7 +126,7 @@ export function createBrowserFetcher(
     await acceptLanguages(dir, locale);
     const chrome = spawn("google-chrome", args, { stdio: "ignore" });
     // "close" follows both an exit and a failed spawn.
-    const closed = new Promise<void>((resolve) => chrome.once("close", () => resolve()));
+    const exited = new Promise<void>((resolve) => chrome.once("close", () => resolve()));
     const failed = new Promise<never>((_, reject) => {
       chrome.once("error", reject);
       // A Chrome already running on this profile takes the request over and exits at once.
@@ -136,10 +136,10 @@ export function createBrowserFetcher(
     });
     failed.catch(() => {});
     const stop = async () => {
-      if (chrome.exitCode !== null || chrome.signalCode !== null) return await closed;
+      if (chrome.exitCode !== null || chrome.signalCode !== null) return await exited;
       chrome.kill();
       const killer = setTimeout(() => chrome.kill("SIGKILL"), 5_000);
-      await closed;
+      await exited;
       clearTimeout(killer);
     };
     try {
