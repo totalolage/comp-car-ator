@@ -11,8 +11,6 @@
  *   publishes once a year, provisional in spring and final in autumn).
  *
  * Licence: CC BY 4.0; see EEA_CO2_ATTRIBUTION.
- * TODO(wave1-stream14): show EEA_CO2_ATTRIBUTION on the site (#14) before publishing a Bundle
- * with EEA-derived Specs.
  */
 import type { Fuel, VariantFacts } from "@cca/vocabulary";
 import { makeName } from "../catalog-names.ts";

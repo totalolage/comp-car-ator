@@ -14,6 +14,7 @@
     "@astrojs/preact": "^6.1.1",
     "@cca/bundle": "workspace:*",
     "@cca/catalog": "workspace:*",
+    "@cca/sources": "workspace:*",
     "@cca/vocabulary": "workspace:*",
     "astro": "^7.4.2",
     "preact": "^11.0.2"
