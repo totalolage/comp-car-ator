@@ -272,6 +272,7 @@ export const COLUMNS: Column[] = [
   {
     id: "landed",
     label: "col.landedMedian",
+    sort: "landedCzk",
     num: true,
     cell: (v, t) => t.czk(v.used?.landedCzk?.median),
   },

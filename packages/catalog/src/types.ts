@@ -79,6 +79,7 @@ export type VariantSortKey =
   | "powerKw"
   | "newPriceCzk"
   | "usedPriceCzk"
+  | "landedCzk"
   | "usedCount"
   | "consumptionL100km";
 

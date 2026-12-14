@@ -64,6 +64,9 @@ and hash, so switching language keeps the view.
 
 ## Consequences
 
+- The catalog uses `?sort=landed` for ascending median landed price and `?sort=-landed`
+  for descending. On model pages the same alias sorts individual Listings by landed price.
+
 - Every island that owns filters reads and writes them through `url-state.ts` with
   `history.replaceState`; new filters are a row in its field table plus a test case.
 - Static pages render unfiltered; an island applies the URL state after hydration, so a
