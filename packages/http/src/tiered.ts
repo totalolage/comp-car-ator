@@ -18,6 +18,9 @@ import {
   type Tier,
 } from "./types.ts";
 
+/** A tier cannot send this request safely. Retrying cannot change its capabilities. */
+export class UnsupportedRequestError extends Error {}
+
 export interface RawResponse {
   url: string;
   status: number;
@@ -196,6 +199,7 @@ export function createTieredHttp(
         );
       } catch (error) {
         signal?.throwIfAborted();
+        if (error instanceof UnsupportedRequestError) throw error;
         lastError = error;
         coolDown(backoffMs(attempt));
         continue;

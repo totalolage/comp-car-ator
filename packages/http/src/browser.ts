@@ -10,8 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { APIRequestContext, BrowserContext, Cookie, Page, Response } from "patchright";
 import { detectChallenge } from "./challenge.ts";
-import { followRedirects } from "./redirect.ts";
-import type { RawResponse, TierFetcher } from "./tiered.ts";
+import { carriesCredentials, followRedirects } from "./redirect.ts";
+import { type RawResponse, type TierFetcher, UnsupportedRequestError } from "./tiered.ts";
 
 export interface BrowserOptions {
   /**
@@ -204,7 +204,9 @@ export function createBrowserFetcher(
     if (form) throw new Error(`T2 cannot send a form body: ${url}`);
     // Before any launch: Camoufox cannot keep Authorization off another origin's redirect hops.
     if (engine === "camoufox" && !binary && !stream && "authorization" in headers) {
-      throw new Error(`T2 (camoufox) cannot keep Authorization to the request's origin: ${url}`);
+      throw new UnsupportedRequestError(
+        `T2 (camoufox) cannot keep Authorization to the request's origin: ${url}`,
+      );
     }
     clearTimeout(idleTimer);
     active++;
@@ -422,23 +424,24 @@ async function fetchBinary(
   try {
     const api = await created;
     signal?.throwIfAborted();
-    const response =
-      "authorization" in headers || "cookie" in headers
-        ? await followRedirects(url, headers, timeoutMs, 20, async (target, extra, remaining) => {
-            signal?.throwIfAborted();
-            const response = await api.get(target, {
-              headers: extra,
-              timeout: remaining,
-              maxRedirects: 0,
-            });
-            return {
-              response,
-              status: response.status(),
-              location: response.headers().location,
-              dispose: () => response.dispose(),
-            };
-          })
-        : await api.get(url, { headers, timeout: timeoutMs });
+    const response = carriesCredentials(headers)
+      ? await followRedirects(url, headers, timeoutMs, 20, async (target, extra, remaining) => {
+          signal?.throwIfAborted();
+          const response = await api.get(target, {
+            headers: extra,
+            timeout: remaining,
+            maxRedirects: 0,
+          });
+          // Match Patchright's redirect handling for raw UTF-8 paths in Latin-1 headers.
+          const location = response.headers().location;
+          return {
+            response,
+            status: response.status(),
+            location: location && Buffer.from(location, "latin1").toString("utf8"),
+            dispose: () => response.dispose(),
+          };
+        })
+      : await api.get(url, { headers, timeout: timeoutMs });
     const bytes = new Uint8Array(await response.body());
     await handBack(context, await cookies, (await api.storageState()).cookies);
     const responseHeaders = response.headers();

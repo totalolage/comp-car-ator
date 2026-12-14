@@ -66,17 +66,12 @@ describe("T2 navigation headers", () => {
   it("refuses Authorization on Camoufox before starting a browser", async () => {
     const http = createLiveHttp({
       hostIntervalMs: 0,
-      attempts: 1,
       browser: { engine: "camoufox" },
     });
     try {
       await expect(
         http.get({ url: `${a}/camoufox`, minTier: "T2", headers: { Authorization: "Bearer x" } }),
-      ).rejects.toMatchObject({
-        cause: expect.objectContaining({
-          message: expect.stringContaining("cannot keep Authorization"),
-        }),
-      });
+      ).rejects.toThrow("cannot keep Authorization");
       expect(seen).toEqual([]);
     } finally {
       await http.close();

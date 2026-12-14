@@ -1,3 +1,9 @@
+const credentials = ["authorization", "cookie"];
+
+export function carriesCredentials(headers: Record<string, string>) {
+  return credentials.some((name) => name in headers);
+}
+
 /** Follow credentialed requests one hop at a time. TierFetcher headers are lower-case. */
 export async function followRedirects<T>(
   url: string,
@@ -29,8 +35,7 @@ export async function followRedirects<T>(
       throw new Error("Invalid redirect destination");
     }
     if (next.origin !== new URL(url).origin) {
-      delete current.authorization;
-      delete current.cookie;
+      for (const name of credentials) delete current[name];
     }
     url = next.href;
   }

@@ -2,7 +2,7 @@ import type { Impit } from "impit";
 import { type BrowserOptions, createBrowserFetcher } from "./browser.ts";
 import { type CacheOptions, createCachedHttp } from "./cache.ts";
 import { idleChunks, idleTimeout, streams } from "./chunks.ts";
-import { followRedirects } from "./redirect.ts";
+import { carriesCredentials, followRedirects } from "./redirect.ts";
 import {
   createTieredHttp,
   type PolicyOptions,
@@ -108,7 +108,7 @@ function createT1Fetcher(timeoutMs: number): TierFetcher {
     // T1_STREAM_MAX_BYTES. The policy then serves the bytes as chunks, as for T2.
     const impit = await client;
     signal?.throwIfAborted();
-    const manual = "authorization" in headers || "cookie" in headers;
+    const manual = carriesCredentials(headers);
     const send = (target: string, extra: Record<string, string>, timeout: number) =>
       impit.fetch(target, {
         headers: extra,

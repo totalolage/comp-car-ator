@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { text } from "node:stream/consumers";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createBrowserFetcher } from "./browser.ts";
 import { createCachedHttp } from "./cache.ts";
@@ -41,6 +42,34 @@ const challengeUnlessBrowser: Handler = (req, res) => {
 };
 
 describe("caller headers on redirects", () => {
+  for (const tier of ["T1", "T2"] as const) {
+    it.skipIf(tier === "T2" && !process.env.CCA_HTTP_T2_TEST)(
+      `${tier} strips a lone caller Cookie on a cross-origin stream redirect`,
+      async ({ onTestFinished }) => {
+        const http = createLiveHttp({ attempts: 1, browser: tier === "T2" ? {} : false });
+        onTestFinished(() => http.close());
+        const cookies: (string | undefined)[] = [];
+        handler = (req, res) => {
+          cookies.push(req.headers.cookie);
+          if (req.url === "/start") {
+            const path = tier === "T2" ? Buffer.from("/škoda").toString("latin1") : "/download";
+            res.writeHead(302, { location: base.replace("127.0.0.1", "localhost") + path }).end();
+          } else res.end("done");
+        };
+        const page = await http.get({
+          url: `${base}/start`,
+          minTier: tier,
+          stream: true,
+          headers: { Cookie: "caller=one" },
+        });
+        expect(cookies).toEqual(["caller=one", undefined]);
+        expect(hits).toEqual(["/start", tier === "T2" ? "/%C5%A1koda" : "/download"]);
+        expect(page.chunks).toBeDefined();
+        if (page.chunks) expect(await text(page.chunks)).toBe("done");
+      },
+    );
+  }
+
   for (const tier of ["T0", "T1", "T2"] as const) {
     it.skipIf(tier === "T2" && !process.env.CCA_HTTP_T2_TEST)(
       `${tier} retains same-origin headers and strips them permanently after a port change`,
