@@ -416,7 +416,7 @@
       ]
     },
     {
-      "source": "eea",
+      "source": "eea-co2",
       "mode": "full",
       "startedAt": "2026-10-02T03:00:00Z",
       "observations": [

@@ -7,6 +7,7 @@
  */
 import "../styles/tokens.css";
 import "../styles/base.css";
+import { EEA_CO2_ATTRIBUTION } from "@cca/sources";
 import CategoryMenu from "../components/CategoryMenu.astro";
 import CompareTray from "../components/CompareTray.astro";
 import { i18n } from "../i18n/i18n.ts";
@@ -119,6 +120,7 @@ const trail: Crumb[] | undefined = crumbs && [
         })}.
       </p>
       <p>{t.t("footer.note")}</p>
+      {tree.hasEea && <p lang="en" style="overflow-wrap: anywhere">{EEA_CO2_ATTRIBUTION}</p>}
     </footer>
     {tray && <CompareTray lang={lang} />}
     <script>

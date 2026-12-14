@@ -27,6 +27,7 @@ export interface CategoryTree {
   variants: number;
   listings: number;
   generatedAt: string;
+  hasEea: boolean;
 }
 
 let tree: Promise<CategoryTree> | undefined;
@@ -59,6 +60,8 @@ export function categoryTree(): Promise<CategoryTree> {
       variants: c.manifest.counts.variants,
       listings: c.manifest.counts.listings,
       generatedAt: c.manifest.generatedAt,
+      // Even an incomplete Run can leave VariantFacts in the Ledger, so include null lastRunAt.
+      hasEea: c.manifest.sources.some(({ id }) => id === "eea-co2"),
     };
   });
   return tree;

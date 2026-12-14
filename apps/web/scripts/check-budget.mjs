@@ -7,6 +7,9 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { openBundle } from "@cca/bundle";
+import { fsLoader } from "@cca/bundle/node";
+import { EEA_CO2_ATTRIBUTION } from "@cca/sources";
 
 /** Gzipped bytes per page. */
 const BUDGET = { html: 30_000, css: 8_000, js: 30_000, total: 60_000 };
@@ -40,6 +43,8 @@ async function jsClosure(url, seen) {
   }
 }
 
+const { manifest } = await openBundle(fsLoader(join(dist, "bundle")));
+const needsEeaCredit = manifest.sources.some(({ id }) => id === "eea-co2");
 const rows = [];
 const missingTreePrefetch = [];
 let treeLinksChecked = 0;
@@ -47,6 +52,10 @@ let failed = false;
 for await (const file of walk(dist)) {
   if (!file.endsWith(".html") || file.includes(`${join(dist, "bundle")}`)) continue;
   const html = await readFile(file, "utf8");
+  const footer = html.match(/<footer\b[^>]*>(.*?)<\/footer>/s)?.[1] ?? "";
+  if (footer.includes(EEA_CO2_ATTRIBUTION) !== needsEeaCredit) {
+    throw new Error(`EEA attribution disagrees with Bundle Sources in ${relative(dist, file)}`);
+  }
   for (const [tag] of html.matchAll(/<a\b[^>]*>/g)) {
     if (!/\sdata-tree-src(?:\s|=|\/?>)/i.test(tag)) continue;
     treeLinksChecked += 1;

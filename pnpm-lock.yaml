@@ -255,6 +255,9 @@ importers:
       "@cca/catalog":
         specifier: workspace:*
         version: link:../../packages/catalog
+      "@cca/sources":
+        specifier: workspace:*
+        version: link:../../packages/sources
       "@cca/vocabulary":
         specifier: workspace:*
         version: link:../../packages/vocabulary
