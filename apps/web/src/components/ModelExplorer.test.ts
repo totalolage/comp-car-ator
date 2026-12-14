@@ -16,6 +16,7 @@ const first = "/model/skoda/octavia/first.json.gz";
 
 afterEach(() => {
   render(null, document.body);
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -35,6 +36,7 @@ async function visit(search: string) {
     return body ? new Response(body) : new Response(null, { status: 404 });
   });
 
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   await act(() => {
     render(
       h(ModelExplorer, {
@@ -49,6 +51,8 @@ async function visit(search: string) {
     );
   });
   await vi.waitFor(() => expect(document.querySelector("[data-listing]")).toBeTruthy());
+  // Include requests from effects scheduled by the render that showed the Listings.
+  await vi.runAllTimersAsync();
   return requests;
 }
 
