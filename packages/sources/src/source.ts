@@ -23,8 +23,9 @@ export type HarvestMode = "incremental" | "full";
  * Interface contract:
  * - `harvest` is lazy: no request happens before the first `next()`.
  * - It may yield an Observation more than once; the Ledger is idempotent.
- * - In `full` mode it must yield a ListingSeen for every listing currently in scope, or
- *   throw. A harvest that throws is never treated as a census. An adapter that splits its
+ * - In `full` mode it must report every listing currently in scope or throw. A live listing
+ *   may use ListingPresent or ListingPriceSeen. Others require ListingSeen.
+ *   A harvest that throws is never treated as a census. An adapter that splits its
  *   scope into slices yields SliceDone after each finished slice, and may skip slices whose
  *   `ctx.checkpoint.sliceDoneAt` is set: earlier full runs of this census covered them. If its
  *   slices hold a listing by what it seldom changes, it names the slice on each ListingSeen

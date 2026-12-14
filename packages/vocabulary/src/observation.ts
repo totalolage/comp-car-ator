@@ -21,6 +21,7 @@ import type {
  */
 export type Observation =
   | ListingSeen
+  | ListingPresent
   | ListingPriceSeen
   | ListingGone
   | FxRate
@@ -31,6 +32,16 @@ export type Observation =
   | SliceDone;
 
 export type ObservationKind = Observation["kind"];
+
+/**
+ * A Source met a live Listing it already knows. This clears Census misses without
+ * refreshing the Listing, its last detail date or its price history. Unknown and Gone
+ * refs require a ListingSeen.
+ */
+export interface ListingPresent {
+  kind: "ListingPresent";
+  ref: string;
+}
 
 /** A listing was visible at the source during this run. */
 export interface ListingSeen {

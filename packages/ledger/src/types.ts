@@ -84,7 +84,7 @@ export interface Ledger {
    * slice, the next full run starts a new one (a slice that can never finish keeps no census
    * open for good).
    *
-   * Absence: a listing that no run of the census saw (ListingSeen or ListingPriceSeen) is
+   * Absence: a listing that no run of the census saw (ListingSeen, ListingPresent or ListingPriceSeen) is
    * counted missed, at most once per census and per day, and a listing missed by 2 censuses in
    * a row is gone as of the first miss once the second is over (any sighting clears misses).
    * When any full run ends, complete or failed, this counts
@@ -153,6 +153,7 @@ export interface LedgerListing {
   listedAt?: IsoDate;
   inspectionValidUntil?: YearMonth;
   firstSeen: IsoDate;
+  /** Date of the latest ListingSeen. Partial sightings leave it unchanged. */
   lastSeen: IsoDate;
   gone: IsoDate | null;
   /** One entry per price change, oldest first; the first is the price when first seen. */

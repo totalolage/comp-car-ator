@@ -7,7 +7,7 @@
  *   10,000 results (`offset + limit <= 10000`, else HTTP 422 `too_high_offset`).
  * - Detail `GET /api/v1/items/{id}` adds what the Resolver and Pricing need (power, body,
  *   drive, seats, VAT deductibility, condition, every photo); 404 once the listing is removed.
- *   The Ledger stores each ListingSeen whole, so every listing yielded carries its detail.
+ *   The Ledger stores each ListingSeen whole, so every ListingSeen yielded carries its detail.
  *
  * incremental: walks the whole newest-first order, in price halves where it outgrows the
  *   10,000-result window, one `sorting_date` fills a page, or a pass meets fewer listings than
@@ -17,14 +17,18 @@
  *   listing without a date, the run fails and the next one resumes (see `incremental`).
  *   Known limit: Sauto's search replicas can lag an edit for hours (see `walk`). A listing the
  *   walk meets only as a lagging replica's copy, dated before the cutoff, counts as met but is
- *   not read: no count or date can tell it from an unedited listing. Its edit is read at its
- *   next edit, or by the census.
+ *   not read: no count or date can tell it from an unedited listing. A known listing may keep its old
+ *   price until its next edit.
  * full: a census sliced by condition and price band; a band over `sliceLimit` results is
  *   halved until each fits (2,000 by default: some 40 minutes of detail pages, well within
  *   one run). Slices done earlier in the census are skipped before any split. Each band
  *   yields SliceDone once one pass over it, or over each of its price halves, reaches its
  *   total (a short pass pages price halves, not the same URLs again, as the incremental's walk
- *   does); a band that stays short fails the run at its end.
+ *   does); a band that stays short fails the run at its end. A listing the Ledger already
+ *   knows comes out as ListingPresent from its search item, without a detail: it keeps the
+ *   fields stored for it and counts as seen, so only listings it does not know cost a detail
+ *   (some 110,000 details a census otherwise). Their edits reach the Ledger through the
+ *   incremental runs.
  *
  * In scope: priced listings (not price by agreement) made in 2000 or later. Searches filter
  * the year (`vehicle_age_from`); listings that slip through are skipped.
@@ -34,6 +38,7 @@ import {
   type Condition,
   type Fuel,
   type ListingGone,
+  type ListingPresent,
   type ListingSeen,
   type Observation,
   pragueDate,
@@ -171,7 +176,8 @@ class Run {
    * reached by the census), and to two kinds whose search item may come from a search replica
    * that has not applied an edit yet (see `walk`): suspects, met first or again, and listings
    * met again at another date. A listing only ever met as a lagging replica's item, dated before the cutoff, shows
-   * nothing to tell it from the rest, and waits for the census or its next edit. The run walks the whole order before any detail (some 110,000
+   * nothing to tell it from the rest. A known listing may keep its old price until its next
+   * edit. The run walks the whole order before any detail (some 110,000
    * listings took 173 searches of 1,000 and five minutes on 2026-11-01), so the order barely
    * moves under the walk, and no cutoff ends it before a listing it cannot date. Every price
    * comes out as met; the details follow, newest first (undated first, as any may be the
@@ -426,7 +432,8 @@ class Run {
   /**
    * One full-run slice: a condition and price band. Halves the band while the query holds
    * more than `limit` results, so every leaf can be paged to the end. A leaf that comes out
-   * short still yields its listings, but no SliceDone; its key goes to `short`.
+   * short still yields its listings, but no SliceDone; its key goes to `short`. A listing the
+   * Ledger knows comes out as ListingPresent, without a detail.
    */
   private async *band(
     condition: ConditionSeo,
@@ -546,14 +553,14 @@ class Run {
   }
 
   /**
-   * The listing behind one search item, with its detail. A malformed item still comes out,
+   * The sighting behind one search item. A malformed item still comes out,
    * as a ListingSeen the Ledger rejects, so a broken parse keeps its slice not done and its
    * census from inferring absence. `condition` is the slice's, for details that omit theirs.
    */
   private async *listing(
     item: Item,
     condition?: Condition,
-  ): AsyncIterable<ListingSeen | ListingGone> {
+  ): AsyncIterable<ListingSeen | ListingPresent | ListingGone> {
     const ref = refOf(item);
     if (!ref) {
       this.ctx.log.warn("sauto item without an id", { name: item.name });
@@ -562,6 +569,10 @@ class Run {
     }
     if (this.done.has(ref)) return;
     this.done.add(ref);
+    if (this.ctx.mode === "full" && this.ctx.checkpoint.isKnown(ref)) {
+      yield { kind: "ListingPresent", ref };
+      return;
+    }
     const page = await this.get(`${API}/${ref}`);
     if (page.status === 404) {
       yield { kind: "ListingGone", ref };

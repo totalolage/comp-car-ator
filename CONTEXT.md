@@ -91,7 +91,7 @@ One external website, API or dataset that the app harvests (Sauto, AutoScout24 D
 _Avoid_: site, provider, scraper, feed
 
 **Observation**:
-One fact a Source saw during a run, in the app's shared vocabulary: a Listing seen, a Listing's price seen, a Listing gone, a catalog entry, a new price, an FX rate, or a Slice done.
+One fact a Source saw during a run, in the app's shared vocabulary: a Listing seen, a known Listing confirmed present, a Listing's price seen, a Listing gone, a catalog entry, a new price, an FX rate, or a Slice done.
 _Avoid_: record, event, item
 
 **Run**:

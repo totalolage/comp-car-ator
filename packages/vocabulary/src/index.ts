@@ -12,6 +12,7 @@ export type {
   CatalogEntry,
   FxRate,
   ListingGone,
+  ListingPresent,
   ListingPriceSeen,
   ListingSeen,
   ListPrice,

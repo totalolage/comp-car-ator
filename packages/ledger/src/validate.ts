@@ -46,6 +46,7 @@ export function invalidReason(o: Observation): string | null {
       if (!nonEmpty(o.ref)) return "ref is empty";
       if (o.slice !== undefined && !nonEmpty(o.slice)) return "slice is empty";
       return isMoney(o.price) ? null : "price must be a finite amount >= 0 with an ISO currency";
+    case "ListingPresent":
     case "ListingGone":
       return nonEmpty(o.ref) ? null : "ref is empty";
     case "CatalogEntry": {
