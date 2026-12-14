@@ -28,5 +28,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
-      - run: pnpm test
+      - name: Run tests including T2 in Chrome
+        run: pnpm test
+        env:
+          CCA_HTTP_T2_TEST: "1"
       - run: pnpm --filter web build
