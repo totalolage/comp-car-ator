@@ -175,6 +175,21 @@ describe("Ledger", () => {
     expect((await run("sauto", "full", "2026-10-15", [])).gone).toBe(1);
   });
 
+  it("defers retirement when a full Run still sees a ref the incremental Run marked Gone", async () => {
+    ledger = openLedger(":memory:");
+    await run("sauto", "full", "2026-10-10", [seen("stale", 1), seen("absent", 2)]);
+    await run("sauto", "full", "2026-10-11", [{ kind: "ListingPresent", ref: "stale" }]);
+    await run("sauto", "incremental", "2026-10-12", [{ kind: "ListingGone", ref: "stale" }]);
+    const full = await run("sauto", "full", "2026-10-12", [
+      { kind: "ListingPresent", ref: "stale" },
+      { kind: "SliceDone", slice: "used" },
+    ]);
+    expect(full).toMatchObject({ rejectedTotal: 2, census: "skipped-rejections", gone: 0 });
+    expect(ledger.checkpoint("sauto").isKnown("stale")).toBe(false);
+    expect(ledger.checkpoint("sauto").isKnown("absent")).toBe(true);
+    expect((await run("sauto", "full", "2026-10-13", [])).gone).toBe(1);
+  });
+
   it("rejects empty, unknown, other-source and Gone presence refs and protects the Census", async () => {
     ledger = openLedger(":memory:");
     await run("other", "full", "2026-10-10", [seen("foreign", 1)]);
