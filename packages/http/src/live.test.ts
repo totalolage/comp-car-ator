@@ -45,6 +45,7 @@ describe("caller headers on redirects", () => {
   for (const tier of ["T1", "T2"] as const) {
     it.skipIf(tier === "T2" && !process.env.CCA_HTTP_T2_TEST)(
       `${tier} strips a lone caller Cookie on a cross-origin stream redirect`,
+      tier === "T2" ? { timeout: 120_000 } : {},
       async ({ onTestFinished }) => {
         const http = createLiveHttp({ attempts: 1, browser: tier === "T2" ? {} : false });
         onTestFinished(() => http.close());
@@ -52,6 +53,8 @@ describe("caller headers on redirects", () => {
         handler = (req, res) => {
           cookies.push(req.headers.cookie);
           if (req.url === "/start") {
+            res.writeHead(302, { location: "/same" }).end();
+          } else if (req.url === "/same") {
             const path = tier === "T2" ? Buffer.from("/škoda").toString("latin1") : "/download";
             res.writeHead(302, { location: base.replace("127.0.0.1", "localhost") + path }).end();
           } else res.end("done");
@@ -62,8 +65,8 @@ describe("caller headers on redirects", () => {
           stream: true,
           headers: { Cookie: "caller=one" },
         });
-        expect(cookies).toEqual(["caller=one", undefined]);
-        expect(hits).toEqual(["/start", tier === "T2" ? "/%C5%A1koda" : "/download"]);
+        expect(cookies).toEqual(["caller=one", "caller=one", undefined]);
+        expect(hits).toEqual(["/start", "/same", tier === "T2" ? "/%C5%A1koda" : "/download"]);
         expect(page.chunks).toBeDefined();
         if (page.chunks) expect(await text(page.chunks)).toBe("done");
       },
@@ -73,6 +76,7 @@ describe("caller headers on redirects", () => {
   for (const tier of ["T0", "T1", "T2"] as const) {
     it.skipIf(tier === "T2" && !process.env.CCA_HTTP_T2_TEST)(
       `${tier} retains same-origin headers and strips them permanently after a port change`,
+      tier === "T2" ? { timeout: 120_000 } : {},
       async ({ onTestFinished }) => {
         const http = createLiveHttp({ attempts: 1, browser: tier === "T2" ? {} : false });
         onTestFinished(() => http.close());
