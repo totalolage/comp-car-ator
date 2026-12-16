@@ -969,6 +969,119 @@ describe("autoscout24 source", () => {
     expect(pages.map((url) => params(url).get("page"))).toEqual(["1", "2", "1", "2"]);
   });
 
+  it("a bounded price band that comes out short is recovered by its price halves and keeps its slice key", async () => {
+    const source = autoscout24Source({ ...DE, makes: undefined });
+    const complete = await harvest(deFull, source, "full", {}, bandsFromMakes());
+    expect(complete.error).toBeUndefined();
+
+    // Make used;price=31250-62499 come out short on page 2, and serve its two halves
+    // (46875-62499 and 31250-46874) cleanly from the same listings.
+    const run = await harvest(deFull, source, "full", {}, (cassette) => {
+      bandsFromMakes()(cassette);
+      const isBand = (q: URLSearchParams) =>
+        q.get("offer") === "U,J,O" &&
+        q.get("pricefrom") === "31250" &&
+        q.get("priceto") === "62499";
+      const bandPages = cassette.interactions.filter(({ request }) =>
+        isBand(new URL(request.url).searchParams),
+      );
+      const bandListings = bandPages.flatMap(({ response }) => pagePropsOf(response.body).listings);
+      const template = bandPages[0];
+      if (!template) throw new Error("fixture lacks the band");
+      editPages(
+        (q) => isBand(q) && q.get("page") === "2",
+        (props) => {
+          props.listings = [];
+        },
+      )(cassette);
+      for (const [from, to] of [
+        [46875, 62499],
+        [31250, 46874],
+      ] as const) {
+        const held = bandListings.filter((l) => takes(priceOf(l), from, to));
+        const pages = Math.max(1, Math.ceil(held.length / 2));
+        for (let page = 1; page <= pages; page++) {
+          const url = new URL(template.request.url);
+          url.searchParams.set("pricefrom", String(from));
+          url.searchParams.set("priceto", String(to));
+          url.searchParams.set("page", String(page));
+          const entry = structuredClone(template);
+          entry.request.url = url.toString();
+          editPages(
+            () => true,
+            (props) => {
+              props.numberOfResults = held.length;
+              props.numberOfPages = pages;
+              props.listings = held.slice((page - 1) * 2, page * 2);
+            },
+          )({ version: 1, interactions: [entry] });
+          cassette.interactions.push(entry);
+        }
+      }
+    });
+
+    expect(run.error).toBeUndefined();
+    expect(slices(run)).toEqual(slices(complete));
+    expect(slices(run)).toContain("used;price=31250-62499");
+    expect(slices(run)).not.toContain("used;price=46875-62499");
+    expect(slices(run)).not.toContain("used;price=31250-46874");
+    expect(refs(run)).toEqual(refs(complete));
+  });
+
+  it("a short bounded price band whose halves miss a listing on recount fails the run", async () => {
+    const source = autoscout24Source({ ...DE, makes: undefined });
+    const run = await harvest(deFull, source, "full", {}, (cassette) => {
+      bandsFromMakes()(cassette);
+      const isBand = (q: URLSearchParams) =>
+        q.get("offer") === "U,J,O" &&
+        q.get("pricefrom") === "31250" &&
+        q.get("priceto") === "62499";
+      const bandPages = cassette.interactions.filter(({ request }) =>
+        isBand(new URL(request.url).searchParams),
+      );
+      const bandListings = bandPages.flatMap(({ response }) => pagePropsOf(response.body).listings);
+      const template = bandPages[0];
+      if (!template) throw new Error("fixture lacks the band");
+      editPages(
+        (q) => isBand(q) && q.get("page") === "2",
+        (props) => {
+          props.listings = [];
+        },
+      )(cassette);
+      // Drop one listing from the halves so the recount finds a deficit of 1.
+      const reduced = bandListings.slice(1);
+      for (const [from, to] of [
+        [46875, 62499],
+        [31250, 46874],
+      ] as const) {
+        const held = reduced.filter((l) => takes(priceOf(l), from, to));
+        const pages = Math.max(1, Math.ceil(held.length / 2));
+        for (let page = 1; page <= pages; page++) {
+          const url = new URL(template.request.url);
+          url.searchParams.set("pricefrom", String(from));
+          url.searchParams.set("priceto", String(to));
+          url.searchParams.set("page", String(page));
+          const entry = structuredClone(template);
+          entry.request.url = url.toString();
+          editPages(
+            () => true,
+            (props) => {
+              props.numberOfResults = held.length;
+              props.numberOfPages = pages;
+              props.listings = held.slice((page - 1) * 2, page * 2);
+            },
+          )({ version: 1, interactions: [entry] });
+          cassette.interactions.push(entry);
+        }
+      }
+    });
+
+    expect(String(run.error)).toMatch(
+      /not harvested whole: used;price=31250-62499 \(1 listing outside every whole-euro price band, possibly fractional, or counts that moved\)$/,
+    );
+    expect(slices(run)).not.toContain("used;price=31250-62499");
+  });
+
   it("incremental: listings online since the last run, newest first, no SliceDone", async () => {
     const run = await harvest(deIncremental, autoscout24Source(DE_INCREMENTAL), "incremental", {
       lastRunAt: tenDaysAgo,
